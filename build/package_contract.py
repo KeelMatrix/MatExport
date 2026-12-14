@@ -8,7 +8,7 @@ import struct
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from release_documents import require, validate_release
+from release_documents import require, validate_documents
 
 ID = "KeelMatrix.MatExport"
 URL = "https://github.com/KeelMatrix/MatExport"
@@ -36,6 +36,14 @@ def validate_metadata(manifest, projects):
     require(project["RepositoryUrl"] == project["PackageProjectUrl"] == URL, "Repository and project URLs disagree.")
     package_tags(project["PackageTags"])
     return project
+
+
+def pack_root_source(project, name):
+    matches = [Path(item["FullPath"]) for item in project["PackItems"]
+               if item.get("Pack", "").lower() == "true" and item.get("PackagePath") == "/"
+               and Path(item.get("Link") or item["FullPath"]).name == name]
+    require(len(matches) == 1, f"Expected one evaluated pack input for archive-root {name}.")
+    return matches[0]
 
 
 def metadata(archive, project, dependencies, commit, symbols):
@@ -68,7 +76,7 @@ def metadata(archive, project, dependencies, commit, symbols):
             "Unexpected NuGet dependency versions.")
 
 
-def inspect_archives(directory, project, dependencies, commit, icon_path, readme_path, repo):
+def inspect_archives(directory, project, dependencies, commit, icon_path, readme_hash, repo):
     package_id, version = project["PackageId"], project["PackageVersion"]
     stem = f"{package_id}.{version}"
     expected_files = {f"{stem}.nupkg", f"{stem}.snupkg"}
@@ -78,7 +86,7 @@ def inspect_archives(directory, project, dependencies, commit, icon_path, readme
         icon = icon_path.read_bytes()
         require(len(icon) <= 200_000 and icon.startswith(b"\x89PNG\r\n\x1a\n") and icon[12:16] == b"IHDR"
                 and struct.unpack(">II", icon[16:24]) == (512, 512), "Invalid package icon properties.")
-        print(f"icon.png SHA-256 {hashlib.sha256(icon).hexdigest()}")
+        print(f"icon.png: 512x512, {len(icon)} bytes, SHA-256 {hashlib.sha256(icon).hexdigest()}")
     for suffix in ("nupkg", "snupkg"):
         path = directory / f"{stem}.{suffix}"
         with ZipFile(path) as archive:
@@ -94,7 +102,8 @@ def inspect_archives(directory, project, dependencies, commit, icon_path, readme
                     require(archive.read("icon.png") == icon, "Archive icon does not match the committed source.")
                 for name in NOTICES:
                     require(archive.read(name) == (repo / name).read_bytes(), f"Incorrect packed {name}.")
-                require(archive.read("README.md") == readme_path.read_bytes(), "Incorrect packed README.")
+                require(hashlib.sha256(archive.read("README.md")).hexdigest() == readme_hash,
+                        "Packed README.md bytes differ from the input validated at preflight.")
             else:
                 payload = {f"lib/net8.0/{package_id}.pdb"}
                 require(archive.read(f"lib/net8.0/{package_id}.pdb").startswith(b"BSJB"), "Expected portable symbols.")
@@ -112,41 +121,51 @@ def unique_fields(pairs):
     return result
 
 
-def read_markdown(root, path):
+def decode_markdown(source, path):
     try:
-        return path.read_text(encoding="utf-8")
+        return source.decode("utf-8")
     except UnicodeDecodeError:
-        raise ValueError(f"{path.relative_to(root).as_posix()}: Expected UTF-8 Markdown.") from None
+        raise ValueError(f"{path}: Expected UTF-8 Markdown.") from None
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("evaluation", type=Path)
-    parser.add_argument("--archives", type=Path)
+    parser.add_argument("selection", type=Path, help="Per-run JSON handoff from document preflight to the consumer.")
+    parser.add_argument("--archives", type=Path, help="Inspect packed artifacts against the preflight result.")
     parser.add_argument("--tag", help="Check the finalized release documents against the evaluated package and exact tag.")
     parser.add_argument("--commit")
-    parser.add_argument("--program", type=Path)
+    parser.add_argument("--without-icon", action="store_true", help="Inspect a local diagnostic package.")
     args = parser.parse_args()
     manifest = json.loads((args.root / "keelmatrix.website.json").read_text(), object_pairs_hook=unique_fields)
     projects = json.loads(args.evaluation.read_text(encoding="utf-8-sig"))
     shipping = validate_metadata(manifest, projects)
-    readme_path = args.root / "src" / shipping["PackageId"] / "README.md"
-    root_readme = read_markdown(args.root, args.root / "README.md")
-    packed_readme = read_markdown(args.root, readme_path)
-    if args.tag:
-        changelog = read_markdown(args.root, args.root / "CHANGELOG.md")
-        validate_release(args.tag, shipping, changelog, root_readme, packed_readme)
+    require(shipping["PackageReadmeFile"] == "README.md", "Expected archive-root PackageReadmeFile README.md.")
+    readme_path = pack_root_source(shipping, "README.md")
+    require(readme_path == Path(shipping["MSBuildProjectDirectory"]) / "README.md",
+            "Expected the README pack input beside the shipping project.")
+    require(shipping["PackageIcon"] == "icon.png", "Expected archive-root PackageIcon icon.png.")
+    icon_path = pack_root_source(shipping, "icon.png")
+    require(icon_path == args.root / "icon.png", "Expected the repository-root icon pack input.")
     if args.archives:
         central = ET.parse(args.root / "Directory.Packages.props")
         versions = {package.get("Include"): package.get("Version") for package in central.iter("PackageVersion")}
         dependencies = {name: versions[name] for name in ("PureHDF", "KeelMatrix.Telemetry")}
-        inspect_archives(args.archives, shipping, dependencies, args.commit, args.root / "icon.png", readme_path, args.root)
-    if args.program:
-        root_examples = re.findall(r"(?ms)^```csharp\n(.*?)^```$", root_readme)
-        packed_examples = re.findall(r"(?ms)^```csharp\n(.*?)^```$", packed_readme)
-        require(root_examples and packed_examples and root_examples[0] == packed_examples[0], "The two quick starts disagree.")
-        args.program.write_text(packed_examples[0], encoding="utf-8")
+        if args.without_icon:
+            shipping = {**shipping, "PackageIcon": ""}
+        selection = json.loads(args.selection.read_text(encoding="utf-8"))
+        inspect_archives(args.archives, shipping, dependencies, args.commit, icon_path, selection["readme_sha256"], args.root)
+    else:
+        packed_path = readme_path.relative_to(args.root).as_posix()
+        packed_bytes = readme_path.read_bytes()
+        arguments, example = validate_documents(
+            shipping, decode_markdown((args.root / "CHANGELOG.md").read_bytes(), "CHANGELOG.md"),
+            decode_markdown((args.root / "README.md").read_bytes(), "README.md"),
+            decode_markdown(packed_bytes, packed_path), packed_path, tag=args.tag,
+        )
+        selection = {"arguments": arguments, "program": example, "readme_sha256": hashlib.sha256(packed_bytes).hexdigest()}
+        args.selection.write_text(json.dumps(selection), encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ jobs:
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      package-stem: ${{ steps.pack.outputs.package-stem }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,10 +34,15 @@ jobs:
         shell: pwsh
         id: pack
         run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:GITHUB_REF_NAME)) { throw 'A release tag is required.' }
           $output = Join-Path $env:RUNNER_TEMP 'matexport-release'
           ./build/Validate.ps1 -ReleaseTag $env:GITHUB_REF_NAME -OutputDirectory $output
           $run = @(Get-ChildItem -LiteralPath $output -Directory)
           if ($run.Count -ne 1) { throw 'Unexpected release validation output.' }
+          $metadata = Join-Path $run[0].FullName 'metadata.json'
+          $project = (Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json) | Where-Object IsPackable -EQ true
+          "package-stem=$($project.PackageId).$($project.PackageVersion)" >> $env:GITHUB_OUTPUT
           "directory=$(Join-Path $run[0].FullName 'packages')" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v6
         with:
@@ -67,10 +74,10 @@ jobs:
         shell: pwsh
         env:
           NUGET_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          PACKAGE_STEM: ${{ needs.validate.outputs.package-stem }}
         run: |
-          $version = $env:GITHUB_REF_NAME.Substring(1)
-          $package = "packages/KeelMatrix.MatExport.$version.nupkg"
-          $symbols = "packages/KeelMatrix.MatExport.$version.snupkg"
+          $package = "packages/$env:PACKAGE_STEM.nupkg"
+          $symbols = "packages/$env:PACKAGE_STEM.snupkg"
           if (!(Test-Path -LiteralPath $package -PathType Leaf) -or
               !(Test-Path -LiteralPath $symbols -PathType Leaf) -or
               @(Get-ChildItem -LiteralPath packages -Force).Count -ne 2) {

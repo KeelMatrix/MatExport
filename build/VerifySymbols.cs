@@ -6,9 +6,9 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
 
-const string id = "KeelMatrix.MatExport";
-string version = args[1];
-string sha = args[2];
+string id = args[1];
+string version = args[2];
+string sha = args[3];
 string stem = Path.Combine(args[0], $"{id}.{version}");
 using var package = ZipFile.OpenRead(stem + ".nupkg");
 using var symbols = ZipFile.OpenRead(stem + ".snupkg");

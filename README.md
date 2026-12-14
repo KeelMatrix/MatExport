@@ -14,6 +14,8 @@ Use MatExport when a .NET measurement, acquisition, or simulation program knows 
 
 ## Installation (Coming Soon)
 
+Run this command from your .NET project directory.
+
 ```sh
 dotnet add package KeelMatrix.MatExport --version 0.1.0
 ```

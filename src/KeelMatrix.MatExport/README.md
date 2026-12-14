@@ -4,6 +4,8 @@ Write known-size dense numeric matrices incrementally from .NET to MAT v7.3 file
 
 ## Install
 
+Run this command from your .NET project directory.
+
 ```sh
 dotnet add package KeelMatrix.MatExport --version 0.1.0
 ```

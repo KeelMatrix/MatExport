@@ -2,7 +2,15 @@ import copy
 import itertools
 import unittest
 
-from package_contract import ID, URL, validate_metadata, validate_release
+from package_contract import ID, URL, validate_metadata
+from release_documents import validate_documents
+
+
+PACKED_README = f"src/{ID}/README.md"
+
+
+def validate_release(tag, project, changelog, root, packed):
+    return validate_documents(project, changelog, root, packed, PACKED_README, tag=tag)
 
 
 class MetadataTests(unittest.TestCase):
@@ -15,6 +23,10 @@ class MetadataTests(unittest.TestCase):
         for tags in (self.projects[0]["PackageTags"], "keelmatrix-public-product keelmatrix-primary; dotnet"):
             with self.subTest(tags=tags):
                 validate_metadata(self.manifest, [{**self.projects[0], "PackageTags": tags}])
+
+    def test_rejects_foreign_evaluated_package_id(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected shipping graph"):
+            validate_metadata(self.manifest, [{**self.projects[0], "PackageId": "Wrong.Library"}])
 
     def test_rejects_missing_or_orphan_entry(self):
         for packages in ({}, {**self.manifest["packages"], "Orphan": {"visibility": "public-product", "role": "component"}}):
@@ -56,7 +68,9 @@ class ReleaseTests(unittest.TestCase):
     unreleased = "## [Unreleased]\n\n"
     changelog = unreleased + entry
     command = f"dotnet add package {ID} --version 0.1.0"
-    install = f"## Install\n\n```sh\n{command}\n```\n"
+    example = 'Console.WriteLine("samples");\n'
+    quick_start = f"\n## Quick Start\n\n```csharp\n{example}```\n"
+    install = f"## Install\n\n```sh\n{command}\n```\n" + quick_start
 
     def test_valid_with_separate_unreleased_section(self):
         for upcoming in ("", "- TBD for the next release.\n\n"):
@@ -104,7 +118,7 @@ class ReleaseTests(unittest.TestCase):
         for marker in ("```", "~~~~"):
             for language in ("", "sh", "bash", "zsh", "fish", "shell", "console", "shell-session",
                              "powershell", "pwsh", "cmd", "bat"):
-                valid = f"## Install\n\n{marker}{language}\n{self.command}\n{marker}\n"
+                valid = f"## Install\n\n{marker}{language}\n{self.command}\n{marker}\n" + self.quick_start
                 validate_release("v0.1.0", self.project, self.changelog, valid, valid)
                 for order in ("add package", "package add"):
                     stale = f"dotnet {order} {ID} --version 0.0.9"
@@ -121,7 +135,7 @@ class ReleaseTests(unittest.TestCase):
             validate_release("v2.0.1", {**project, "PackageVersion": "2.0.2"}, changelog, readme, readme)
 
     def test_rejects_wrong_tag_or_release_entry(self):
-        for tag in ("0.1.0", "v0.1.1", "v0.1.0-rc"):
+        for tag in ("", "0.1.0", "v0.1.1", "v0.1.0-rc"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Release tag and package version disagree"):
                 validate_release(tag, self.project, self.changelog, self.install, self.install)
         with self.assertRaisesRegex(ValueError, "CHANGELOG.md:.*Unreleased"):
@@ -169,6 +183,13 @@ class ReleaseTests(unittest.TestCase):
 
     def test_competing_install_forms_in_each_readme(self):
         commands = (
+            f"dotnet.exe package add Wrong.Library --version 0.1.0",
+            f"dotnet package add {ID} --version 0.1.0",
+            f'& "dotnet" package add {ID} --project "./Project Folder/App.csproj"',
+            f"& 'C:/Program Files/dotnet/dotnet.exe' add package {ID} --version 0.0.9",
+            rf'& "C:\Program Files\dotnet\dotnet.exe" package add {ID} --project C:\Projects\App.csproj',
+            rf'& "C:\Program Files\dotnet\dotnet.exe" add "C:\Projects\App.csproj" package {ID} --version 0.1.0',
+            rf'C:\Tools\dotnet.exe add C:\Projects\App.csproj package {ID} --version 0.0.9',
             f"dotnet add MyProject.csproj package {ID} --version 0.0.9",
             rf'dotnet add "C:\Path With Spaces\App.csproj" package {ID} -v 0.0.9 --no-restore',
             rf"dotnet add './Path With Spaces/App.fsproj' package {ID} --version 0.0.9",
@@ -186,6 +207,105 @@ class ReleaseTests(unittest.TestCase):
                                    "only the install command")
         self.assert_rejects_readme(self.install + f"\n## Usage\n\n```sh\ndotnet add App.csproj \\\n  package {ID} -v 0.0.9\n```\n",
                                    "only the install command")
+        self.assert_rejects_readme(self.install + f"\n~~~powershell\n& 'dotnet.exe' package `\n  add {ID} -v 0.1.0\n~~~\n",
+                                   "only the install command")
+
+    def test_rejects_competing_package_references(self):
+        for reference in (
+            f'<PackageReference Include="{ID}" Version="0.0.9" />',
+            f"<PackageReference Include='{ID}' Version='0.1.0' />",
+            f'<PackageReference Condition="true" Include="{ID}"> <Version>0.0.9</Version> </PackageReference>',
+            '<PackageReference Include="Wrong.Library"> <Version>0.1.0</Version> </PackageReference>',
+        ):
+            for form in ("`{}`", "~~~xml\n{}\n~~~"):
+                with self.subTest(reference=reference, form=form):
+                    self.assert_rejects_readme(self.install + "\n" + form.format(reference) + "\n",
+                                               "only the install command")
+        self.assert_rejects_readme(self.install + f'\n~~~xml\n<PackageReference\n  Include="{ID}">\n'
+                                   '  <Version>0.0.9</Version>\n</PackageReference>\n~~~\n', "only the install command")
+
+    def test_checks_resolved_package_link_destinations(self):
+        package = f"https://www.nuget.org/packages/{ID}"
+        stale = package + "/0.0.9"
+        for link in (
+            f"[Get MatExport]({stale})",
+            f"[Get MatExport][package]\n\n[package]: {stale}?source=docs",
+            f"<{stale}#readme>",
+            "[Install MatExport](https://www.nuget.org/packages/Wrong.Library/0.1.0)",
+        ):
+            with self.subTest(link=link):
+                self.assert_rejects_readme(self.install + "\n" + link + "\n", "link on line")
+        foreign = self.install.replace("## Quick Start", "[NuGet package](https://www.nuget.org/packages/Wrong.Library)\n\n## Quick Start")
+        self.assert_rejects_readme(foreign, "Install link on line")
+        readme = self.install + f"\n[MatExport]({package}) [Version 0.1.0]({package}/0.1.0)\n"
+        readme = readme.replace("## Quick Start", "[PureHDF](https://www.nuget.org/packages/PureHDF/2.2.0)\n\n## Quick Start")
+        readme += "\n[unused]: " + stale
+        readme += f"\n\n<!-- [Former package]({stale}) -->\n"
+        self.assertEqual(validate_release("v0.1.0", self.project, self.changelog, readme, readme)[1], self.example)
+
+    def test_checks_resolved_badge_source_in_finalized_documents(self):
+        badge = "https://img.shields.io/badge/Status-Unreleased-yellow"
+        for image in (
+            f"![Package status]({badge})",
+            f"![Package status][status]\n\n[status]: {badge}?style=flat",
+            f"![Package status]({badge.removeprefix('https:')})",
+            f"[![Package status]({badge.replace('https:', 'http:').replace('Unreleased', '%55nreleased')}#status)](https://example.com)",
+            f"![Status: Unreleased]({badge})",
+        ):
+            with self.subTest(image=image):
+                self.assert_rejects_readme(image + "\n\n" + self.install, "unreleased|Unreleased")
+        neutral = (self.install + "\n[![Package status](" + badge.replace("Unreleased", "Available") + ")](https://example.com)\n"
+                   f"[Status image source]({badge})\n\n![Status](https://example.com/status)\n")
+        validate_release("v0.1.0", self.project, self.changelog, neutral, neutral)
+
+    def test_uses_the_designated_example_and_package_install_order(self):
+        earlier = '\n~~~csharp\nConsole.WriteLine("earlier example");\n~~~\n\n'
+        later = '\n## Other examples\n\n~~~csharp\nConsole.WriteLine("later example");\n~~~\n'
+        matlab = "\n~~~matlab\ns = load(\"samples.mat\");\n~~~\n"
+        prefix = '~~~sh\ndotnet --info\n~~~\n\n~~~xml\n<Project />\n~~~\n' + earlier
+        root = prefix + self.install.replace("```csharp", "````csharp").replace(self.example + "```", self.example + "````")
+        root += matlab + later
+        packed = self.install.replace("add package", "package add").replace("```", "~~~") + matlab + later
+        arguments, program = validate_release("v0.1.0", self.project, self.changelog, root, packed.replace("\n", "\r\n"))
+        self.assertEqual(arguments, ("package", "add", ID, "--version", "0.1.0"))
+        self.assertEqual(program, self.example)
+        reverse, _ = validate_release("v0.1.0", self.project, self.changelog, packed, root)
+        self.assertEqual(reverse[:2], ("add", "package"))
+
+    def test_rejects_bad_or_disagreeing_designated_examples(self):
+        outside = f"\n## Other examples\n\n~~~csharp\n{self.example}~~~\n"
+        for readme in (
+            self.install.replace(self.quick_start, "") + outside,
+            self.install.replace("## Quick Start", "## Usage") + outside,
+            self.install.replace(self.example, "\n"),
+            self.install.replace(self.example, 'Console.WriteLine("different");\n'),
+            self.install + self.quick_start,
+            self.install + f"\n~~~csharp\n{self.example}~~~\n",
+            self.install.replace("```csharp", "  ```csharp"),
+            self.install.replace(self.quick_start, "\n" + "\n".join("> " + line for line in self.quick_start.splitlines()) + "\n"),
+            self.install.replace(self.example + "```", self.example + "~~~"),
+            self.install.replace(self.example + "```", self.example),
+            self.install.replace("```csharp", "```cs"),
+            self.install.replace("```csharp", "```CSharp"),
+            self.install.replace("```csharp", "```csharp extra"),
+        ):
+            with self.subTest(readme=readme), self.assertRaisesRegex(ValueError, r"README\.md:"):
+                validate_release("v0.1.0", self.project, self.changelog, readme, self.install)
+            with self.subTest(readme=readme), self.assertRaisesRegex(ValueError, rf"{PACKED_README}:"):
+                validate_release("v0.1.0", self.project, self.changelog, self.install, readme)
+
+    def test_development_uses_the_same_examples_with_the_planned_entry(self):
+        root = self.install.replace("## Install", "## Installation (Coming Soon)")
+        root = ("![Package status](https://img.shields.io/badge/Status-Unreleased-yellow)\n\n"
+                "> [!IMPORTANT]\n> The package is not yet available.\n\n" + root)
+        planned = self.changelog.replace("2026-12-14", "Planned")
+        arguments, program = validate_documents(self.project, planned, root, self.install, PACKED_README)
+        self.assertEqual(arguments, ("add", "package", ID, "--version", "0.1.0"))
+        self.assertEqual(program, self.example)
+        with self.assertRaisesRegex(ValueError, "CHANGELOG.md:.*dated"):
+            validate_release("v0.1.0", self.project, planned, root, self.install)
+        with self.assertRaisesRegex(ValueError, "CHANGELOG.md:.*0.1.0"):
+            validate_documents(self.project, planned.replace("0.1.0", "0.0.9"), root, self.install, PACKED_README)
 
     def test_copy_ready_primary_command_requires_ascii_tokens_and_exact_arguments(self):
         for order in ("add package", "package add"):

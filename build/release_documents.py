@@ -2,6 +2,7 @@
 
 from datetime import date
 import re
+from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
@@ -14,14 +15,23 @@ LABEL = re.compile(r"[A-Za-z0-9_+-]*")
 SHELL_FENCES = {"", "sh", "bash", "zsh", "fish", "shell", "console", "shell-session", "powershell", "pwsh", "cmd", "bat"}
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 DOTNET_ORDERS = (("add", "package"), ("package", "add"))
+DEVELOPMENT_INSTALL = "Installation (Coming Soon)"
 
-# The legacy CLI accepts one project argument before `package`. Match a shell word,
-# including quoted segments and escaped blanks, without interpreting Windows paths.
+# Recognize the executable and verb before considering any package operands.
+# The legacy order accepts one shell word for the project before `package`.
 PROJECT_WORD = r'''(?:[^ \t\n"'\\;&|<>]|\\[ \t]|\\[^ \t\n]|"[^"\n]*"|'[^'\n]*')+'''
+DOTNET_NAME = r"dotnet(?:\.exe)?"
+DOTNET_EXECUTABLE = rf"""(?:{DOTNET_NAME}|"(?:[^"\n]*[/\\])?{DOTNET_NAME}"|'(?:[^'\n]*[/\\])?{DOTNET_NAME}')"""
 INSTALL_PREFIX = re.compile(
-    rf"(?<![\w.-])(?:dotnet(?:\.exe)?[ \t]+(?:add[ \t]+(?:{PROJECT_WORD}[ \t]+)?package|"
+    rf"(?<![\w.-])(?:(?:&[ \t]*)?{DOTNET_EXECUTABLE}[ \t]+"
+    rf"(?:add[ \t]+(?:{PROJECT_WORD}[ \t]+)?package|"
     r"package[ \t]+add)|Install-Package)(?=[ \t]|$)", re.IGNORECASE | re.MULTILINE,
 )
+PACKAGE_REFERENCE = re.compile(
+    r"""<PackageReference(?=[ \t\n])(?:[^"'<>]|"[^"]*"|'[^']*')*?[ \t\n]Include[ \t\n]*=[ \t\n]*["']""",
+)
+NUGET_PACKAGE_PATH = re.compile(r"/packages/([^/]+)(?:/([^/]+))?/?", re.IGNORECASE)
+UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 UNRELEASED = re.compile(
     r"\b(?:unreleased|coming soon|not (?:yet )?(?:been )?(?:released|published)|"
     r"not (?:yet available|available (?:on nuget(?:\.org)?|at this time|yet))|"
@@ -84,7 +94,7 @@ def release_heading(block):
             and not any(part.type in {"image", "s"} for part in block.walk()))
 
 
-def validate_changelog(source, version):
+def validate_changelog(source, version, finalized):
     path = "CHANGELOG.md"
     document = release_markdown(source, path)
     entries = [block for block in document.walk() if heading(block, "h2")]
@@ -96,12 +106,14 @@ def validate_changelog(source, version):
             require(not re.match(rf"\[(?:Unreleased|{VERSION})\]", visible_text(block), re.IGNORECASE),
                     f"{path}: Put release headings at the top level as ## headings.")
     release = entries[1]
-    dated = re.fullmatch(rf"\[{re.escape(version)}\] - ([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})", visible_text(release))
-    require(dated, f"{path}: Release changelog needs a dated version heading.")
-    try:
-        date.fromisoformat(dated[1])
-    except ValueError:
-        raise ValueError(f"{path}: Release date must be a valid calendar date.") from None
+    title = visible_text(release)
+    if finalized or title != f"[{version}] - Planned":
+        dated = re.fullmatch(rf"\[{re.escape(version)}\] - ([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})", title)
+        require(dated, f"{path}: Release changelog needs a dated version heading for {version}.")
+        try:
+            date.fromisoformat(dated[1])
+        except ValueError:
+            raise ValueError(f"{path}: Release date must be a valid calendar date.") from None
 
     blocks = [block for block in document.children[document.children.index(release) + 1:]
               if block.type not in {"html_block", "fence"}]
@@ -122,46 +134,113 @@ def validate_changelog(source, version):
                     f"{path}: Use finalized release notes that describe the initial package.")
 
 
-def validate_readme(source, path, package_id, version):
-    document = release_markdown(source, path)
-    install = [block for block in document.walk()
-               if block.type == "heading" and visible_text(block).casefold() == "install"]
-    require(len(install) == 1 and install[0].parent is document and heading(install[0], "h2") and release_heading(install[0])
-            and visible_text(install[0]) == "Install", f"{path}: Release README needs one top-level ## Install section.")
-    tail = document.children[document.children.index(install[0]) + 1:]
-    fences = []
-    for block in tail:
+def section(document, path, *titles):
+    names = {title.casefold() for title in titles}
+    headings = [block for block in document.walk()
+                if block.type == "heading" and visible_text(block).casefold() in names]
+    require(len(headings) == 1 and headings[0].parent is document and heading(headings[0], "h2")
+            and release_heading(headings[0]) and visible_text(headings[0]) in titles,
+            f"{path}: Use one top-level ## {' or ## '.join(titles)} section.")
+    for block in document.children[document.children.index(headings[0]) + 1:]:
         if heading(block, "h1") or heading(block, "h2"):
             break
-        if block.type == "fence":
-            fences.append(block)
+        yield block
+
+
+def line_at(block):
+    while block.map is None:
+        block = block.parent
+    return block.map[0] + 1
+
+
+def url_destination(url, path, block):
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError as error:
+        raise ValueError(f"{path}: Invalid URL on line {line_at(block)}.") from error
+    if parts.scheme not in {"", "http", "https"} or host is None:
+        return "", ""
+
+    def decode_unreserved(escape):
+        char = chr(int(escape[0][1:], 16))
+        return char if char in UNRESERVED else escape[0]
+
+    return host, re.sub(r"%[0-9A-Fa-f]{2}", decode_unreserved, parts.path)
+
+
+def check_destinations(document, install_blocks, path, package_id, version, allow_development):
+    for block in document.walk():
+        if block.type == "image" and not allow_development:
+            host, destination = url_destination(block.attrs["src"], path, block)
+            require(host != "img.shields.io" or destination.casefold() != "/badge/status-unreleased-yellow",
+                    f"{path}: Unreleased status badge on line {line_at(block)}.")
+        if block.type != "link":
+            continue
+        host, destination = url_destination(block.attrs["href"], path, block)
+        package = NUGET_PACKAGE_PATH.fullmatch(destination) if host in {"nuget.org", "www.nuget.org"} else None
+        if package is None:
+            continue
+        linked_id, linked_version = package.groups()
+        if linked_id.casefold() == package_id.casefold():
+            require(linked_version is None or linked_version == version,
+                    f"{path}: NuGet link on line {line_at(block)} must pin {package_id} to {version} when versioned.")
+        else:
+            label = " ".join(visible_text(block).split())
+            container = block
+            while container.parent is not document:
+                container = container.parent
+            generic_install_link = container in install_blocks and re.fullmatch(
+                r"(?:NuGet(?:\.org)?(?: package)?|package)(?: link)?", label, re.IGNORECASE)
+            require(not (generic_install_link or re.search(r"\b(?:MatExport|install)\b", label, re.IGNORECASE)),
+                    f"{path}: Install link on line {line_at(block)} must point to {package_id}.")
+
+
+def validate_readme(source, path, package_id, version, allow_development=False):
+    document = release_markdown(source, path)
+    titles = ("Install", DEVELOPMENT_INSTALL) if allow_development else ("Install",)
+    install_blocks = list(section(document, path, *titles))
+    fences = [block for block in install_blocks if block.type == "fence"]
     require(len(fences) == 1 and fences[0].info.strip(" \t").lower() in SHELL_FENCES,
             f"{path}: Install needs one supported shell fence.")
     primary = fences[0]
     # Shell argument boundaries here are ASCII space and tab. Never use split()
     # for the command: NBSP and other Unicode spaces can be literal shell input.
     lines = [line.strip(" \t") for line in primary.content.split("\n") if line.strip(" \t")]
+    arguments = tuple(re.split(r"[ \t]+", lines[0])) if len(lines) == 1 else ()
     expected = [("dotnet", *order, package_id, "--version", version) for order in DOTNET_ORDERS]
-    require(len(lines) == 1 and tuple(re.split(r"[ \t]+", lines[0])) in expected,
+    require(arguments in expected,
             f"{path}: Install command must name {package_id} and pin version {version} using ASCII shell tokens.")
+
+    examples = [block for block in section(document, path, "Quick Start")
+                if block.type == "fence" and block.info.strip(" \t").casefold() in {"csharp", "cs", "c#"}]
+    require(len(examples) == 1 and examples[0].info.strip(" \t") == "csharp" and examples[0].content.strip(),
+            f"{path}: Quick Start needs one nonempty csharp fence.")
 
     for block in document.walk():
         if block.type in {"inline", "image", "code_inline"}:
             text = visible_text(block)
         elif block.type == "fence" and block is not primary:
-            # Also check conventional shell continuation lines in fenced examples.
-            text = re.sub(r"[\\`^]\n[ \t]*", " ", block.content)
+            text = block.content
         else:
             continue
-        require(not UNRELEASED.search(" ".join(text.split())),
+        require(allow_development or not UNRELEASED.search(" ".join(text.split())),
                 f"{path}: Release README still marks the package as unreleased.")
-        require(not INSTALL_PREFIX.search(text), f"{path}: Use only the install command in the Install fence.")
+        command_text = re.sub(r"[\\`^][ \t]*\n[ \t]*", " ", text)
+        require(not (INSTALL_PREFIX.search(command_text) or PACKAGE_REFERENCE.search(text)),
+                f"{path}: Use only the install command in the Install fence (see line {line_at(block)}).")
+    check_destinations(document, install_blocks, path, package_id, version, allow_development)
+    return arguments[1:], examples[0].content
 
 
-def validate_release(tag, project, changelog, root_readme, packed_readme):
+def validate_documents(project, changelog, root_readme, packed_readme, packed_path, tag=None):
     package_id, version = project["PackageId"], project["Version"]
-    require(re.fullmatch("v" + VERSION, tag) and tag == f"v{version}", "Release tag and package version disagree.")
-    require(project["PackageVersion"] == version, "PackageVersion and Version disagree.")
-    validate_changelog(changelog, version)
-    validate_readme(root_readme, "README.md", package_id, version)
-    validate_readme(packed_readme, f"src/{package_id}/README.md", package_id, version)
+    require(re.fullmatch(VERSION, version) and project["PackageVersion"] == version,
+            "PackageVersion and Version disagree or are not a stable version.")
+    if tag is not None:
+        require(re.fullmatch("v" + VERSION, tag) and tag == f"v{version}", "Release tag and package version disagree.")
+    validate_changelog(changelog, version, finalized=tag is not None)
+    _, root_example = validate_readme(root_readme, "README.md", package_id, version, allow_development=tag is None)
+    arguments, example = validate_readme(packed_readme, packed_path, package_id, version)
+    require(root_example == example, f"{packed_path}: Quick Start C# body must match README.md.")
+    return arguments, example
