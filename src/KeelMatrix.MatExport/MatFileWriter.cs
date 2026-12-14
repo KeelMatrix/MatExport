@@ -167,6 +167,8 @@ public sealed class MatFileWriter : IDisposable
     /// <param name="cancellationToken">Checked before finalization and immediately before publication.</param>
     /// <remarks>
     /// An incomplete file can receive further appends. Cancellation after publication cannot retract success.
+    /// Publication requires a filesystem that supports exclusive rename. If it is unavailable, completion fails with
+    /// <see cref="MatExportErrorCode.IoFailure"/> and the destination is left alone.
     /// An I/O fault or cancellation after finalization starts requires disposal and a new writer.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The writer was disposed.</exception>

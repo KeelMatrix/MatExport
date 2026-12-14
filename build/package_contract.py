@@ -13,6 +13,9 @@ ID = "KeelMatrix.MatExport"
 URL = "https://github.com/KeelMatrix/MatExport"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 NOTICES = {"LICENSE", "PRIVACY.md", "SECURITY.md", "THIRD-PARTY-NOTICES.md"}
+HEADINGS = re.compile(r"^ {0,3}##[ \t]+([^\n]+)$", re.MULTILINE)
+FENCES = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\n]*)\n(.*?)^ {0,3}\1[ \t]*$", re.MULTILINE | re.DOTALL)
+SHELL_FENCES = {"", "sh", "bash", "shell", "console", "powershell", "pwsh"}
 
 
 def require(condition, message):
@@ -20,48 +23,78 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def package_tags(value):
+    tags = re.split(r"[;\s]+", value.strip())
+    sentinels = sorted(tag for tag in tags if tag.lower().startswith("keelmatrix-"))
+    require(sentinels == ["keelmatrix-primary", "keelmatrix-public-product"],
+            "Expected exactly one primary role and one public-product visibility sentinel.")
+    return tags
+
+
 def validate_metadata(manifest, projects):
     packages = manifest.get("packages")
-    require(manifest.get("schemaVersion") == 1 and set(manifest) == {"schemaVersion", "packages"}
+    require(type(manifest.get("schemaVersion")) is int and manifest["schemaVersion"] == 1
+            and set(manifest) == {"schemaVersion", "packages"}
             and isinstance(packages, dict), "Invalid website manifest.")
     packable = [project for project in projects if project["IsPackable"].lower() == "true"]
     ids = [project["PackageId"] for project in packable]
-    require(set(packages) == set(ids) and len(ids) == len(set(ids)), "Manifest and packable projects disagree.")
-    primary = []
-    for project in packable:
-        package_id = project["PackageId"]
-        classification = packages[package_id]
-        tags = re.split(r"[;\s]+", project["PackageTags"].strip())
-        require(set(classification) == {"visibility", "role"}, "Unexpected package classification fields.")
-        visibility, role = classification["visibility"], classification["role"]
-        require(visibility == "public-product" and role in {"primary", "secondary"}, "Unexpected package classification.")
-        require(project["RepositoryUrl"] == project["PackageProjectUrl"] == URL, "Repository and project URLs disagree.")
-        require(tags.count("keelmatrix-public-product") == 1 and "keelmatrix-internal-package" not in tags,
-                "Package visibility sentinels disagree.")
-        require(tags.count("keelmatrix-primary") == (role == "primary"), "Package role sentinels disagree.")
-        if role == "primary":
-            primary.append(package_id)
-    require(primary == [ID], "Expected exactly one primary MatExport package.")
     require(ids == [ID] and packable[0]["TargetFramework"] == "net8.0", "Unexpected shipping graph.")
-    return packable[0]
+    require(packages == {ID: {"visibility": "public-product", "role": "primary"}}, "Unexpected package classification.")
+    project = packable[0]
+    require(project["RepositoryUrl"] == project["PackageProjectUrl"] == URL, "Repository and project URLs disagree.")
+    package_tags(project["PackageTags"])
+    return project
+
+
+def sections(markdown):
+    outside_fences = FENCES.sub(lambda fence: re.sub(r"[^\n]", " ", fence[0]), markdown)
+    headings = list(HEADINGS.finditer(outside_fences))
+    starts = [heading.start() for heading in headings] + [len(markdown)]
+    return [(heading[1].strip(), markdown[heading.end():end]) for heading, end in zip(headings, starts[1:])]
+
+
+def prose(markdown):
+    # Block quote markers and line wraps do not change the wording.
+    return " ".join(re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", markdown).split())
+
+
+def validate_release_readme(readme, version):
+    require(not re.search(r"status[-: ]+unreleased|installation \(coming soon\)|not yet (?:been )?released|"
+                          r"nuget package is not available at this time", prose(readme), re.IGNORECASE),
+            "Release README still marks the package as unreleased.")
+    install = [body for title, body in sections(readme) if title == "Install"]
+    require(len(install) == 1, "Release README needs one install section.")
+    commands = [line.strip() for _, language, block in FENCES.findall(install[0])
+                if language.strip().lower() in SHELL_FENCES for line in block.splitlines()
+                if re.match(r"\s*dotnet\s+add\s+package\b", line, re.IGNORECASE)]
+    require(commands == [f"dotnet add package {ID} --version {version}"], "README install command does not match.")
 
 
 def validate_release(tag, version, changelog, root_readme, packed_readme):
     require(re.fullmatch("v" + VERSION, tag) and tag == f"v{version}", "Release tag and package version disagree.")
-    heading = re.search(r"^## \[([^]]+)\] — ([^\n]+)$", changelog, re.MULTILINE)
-    require(heading and heading[1] == version, "First changelog entry must match the release version.")
-    date = heading[2]
-    require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date), "Release changelog needs a date.")
-    datetime.date.fromisoformat(date)
-    require(re.search(r"(?im)^## .*?\b(planned|unreleased|tbd)\b", changelog) is None,
-            "Release changelog has an unfinished heading.")
-    require(re.search(r"(?im)^\s*(?:[-*]\s+)?(?:TBD|TODO|not yet published)\b", changelog) is None,
+    entries = sections(changelog)
+    if entries and entries[0][0] == "[Unreleased]":
+        entries = entries[1:]
+    target = re.compile(rf"^\[?{re.escape(version)}(?=\]|\s|$)")
+    require(entries and target.match(entries[0][0]) and sum(bool(target.match(title)) for title, _ in entries) == 1,
+            "The release version must be the first versioned changelog entry and appear exactly once.")
+    require(all(title != "[Unreleased]" for title, _ in entries), "Unreleased belongs before versioned entries.")
+    heading, body = entries[0]
+    dated = re.fullmatch(rf"\[{re.escape(version)}\] - ([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})", heading)
+    require(dated, "Release changelog needs a dated version heading.")
+    datetime.date.fromisoformat(dated[1])
+    categories = re.split(r"(?m)^ {0,3}###[ \t]+([^\n]+)$", body)
+    require(len(categories) == 3 and not categories[0].strip() and categories[1].strip() == "Added"
+            and re.search(r"(?m)^ {0,3}[-*+][ \t]+\S", categories[2]),
+            "The first release needs one nonempty Added section.")
+    unfinished = re.search(r"\b(?:TBD|TODO|unreleased|coming soon|not yet (?:been )?(?:published|released|available)|"
+                           r"(?:release|publication|version) (?:is )?(?:currently )?(?:planned|pending)|"
+                           r"(?:published|released) (?:later|soon))\b", prose(body), re.IGNORECASE)
+    placeholder = re.search(r"(?im)^\s*(?:>\s*)*(?:[-*+]\s+)?(?:planned|pending)[ \t.!]*$", body)
+    require(not unfinished and not placeholder,
             "Release changelog has unfinished content.")
     for readme in (root_readme, packed_readme):
-        require(not re.search(r"(?i)status[-: ]+unreleased|installation \(coming soon\)|not yet\s+been released", readme),
-                "Release README still marks the package as unreleased.")
-        require(re.search(r"(?m)^## Install\s*$", readme), "Release README is missing its install heading.")
-        require(f"dotnet add package {ID} --version {version}" in readme, "README install version does not match.")
+        validate_release_readme(readme, version)
 
 
 def metadata(archive, project, dependencies, commit, symbols):
@@ -81,8 +114,8 @@ def metadata(archive, project, dependencies, commit, symbols):
         require(top.find("{*}license").get("type") == "expression", "Missing SPDX license expression.")
     for element, expected in common_fields.items():
         require(top.findtext("{*}" + element, default="") == expected, f"Unexpected nuspec {element}.")
-    require(re.split(r"[;\s]+", top.findtext("{*}tags", default="").strip())
-            == re.split(r"[;\s]+", project["PackageTags"].strip()), "Unexpected NuGet tags.")
+    require(package_tags(top.findtext("{*}tags", default="")) == package_tags(project["PackageTags"]),
+            "Unexpected NuGet tags.")
     repository = top.find("{*}repository")
     require(repository is not None and repository.get("type") == "git" and repository.get("url") == URL
             and repository.get("commit") == commit, "Unexpected NuGet source revision.")

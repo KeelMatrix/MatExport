@@ -8,7 +8,9 @@ python -m pip install --require-hashes --only-binary=:all: -r build/requirements
 ./build/Validate.ps1
 ```
 
-Validation uses the repository lock files, verifies formatting, builds and runs the Release tests, and checks the generated package with isolated .NET 10 and 11 consumers. Archives and the corpus are in `artifacts/validation`. Windows and Linux validation use the full corpus, which needs about 2.2 GiB of free disk space. The macOS arm64 job uses the small corpus.
+Validation uses the repository lock files, verifies formatting, builds and runs the Release tests, and checks the generated package with isolated .NET 10 and 11 consumers. The installed tests verify the README example, exclusive publication, and process telemetry opt-out. Archives and the corpus are in `artifacts/validation`. Windows and Linux validation use the full corpus, which needs about 2.2 GiB of free disk space. The macOS arm64 job uses the small corpus.
+
+Keep local feeds in `local-feed/` and coverage reports in `coverage/`. Git ignores those directories, package archives, and local `.env`, `.env.*`, and `keelmatrix.telemetry.json` files. Commit the shared `NuGet.config` and project lock files when deliberately changing the restore configuration.
 
 The standard pack requires the committed repository-root `icon.png`. The `-AllowMissingIcon` option enables a local diagnostic pack and quick start when the icon is absent. That archive is unsuitable for publication. The release workflow requires the icon and checks the exact package and symbols.
 

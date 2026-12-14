@@ -4,6 +4,8 @@
 
 Write known-size dense numeric matrices incrementally from .NET to MAT v7.3 files.
 
+Use MatExport when a .NET measurement, acquisition, or simulation program knows its matrix dimensions up front and needs to hand the completed file to MATLAB users. Supply the data as consecutive column blocks as it becomes available.
+
 > [!IMPORTANT]
 > This project is currently under active development and has not yet
 > been released. The NuGet package is not available at this time.
@@ -32,7 +34,7 @@ writer.Complete();
 
 Each block contains entire columns in column-major order. The first block writes two columns, `[1; 2]` and `[3; 4]`. The second block writes `[5; 6]`. Interleaving blocks for different variables is allowed. Use the `float` overload for `Single` and the `double` overload for `Double`. Keep the buffer unchanged until the append returns.
 
-The MATLAB R2026b reader check is
+Use this MATLAB example to load the file and check the expected matrix.
 
 ```matlab
 s = load("samples.mat");
@@ -45,11 +47,11 @@ Declare all dimensions and types before opening the writer. Each matrix has posi
 
 The defaults and hard ceilings are 64 variables, 8 MiB of numeric data per append, and 64 GiB of total declared numeric data. Construct `MatWriteOptions(maxVariables, maxBlockBytes, maxPayloadBytes)` to lower any of these positive limits. Each complete column must fit in a block. Disk capacity and filesystem limits still apply.
 
-MatExport stores each declared matrix in contiguous, uncompressed HDF5 storage. Working memory scales with one supplied block plus bounded declaration metadata. The file preserves the original numeric words. MATLAB reader checks cover class, orientation, exact finite values, signed zero, NaN, and infinities. NaN payloads can change after MATLAB loads or operates on them.
+MatExport stores each declared matrix in contiguous, uncompressed HDF5 storage. Working memory scales with one supplied block plus bounded declaration metadata. Independent Python readers check numeric class, orientation, and values, including signed zero, NaN and infinities. Raw HDF5 checks also verify the original numeric words. MATLAB may change NaN payloads during load or arithmetic.
 
 ## Completion and errors
 
-`CreateNew` opens an owned sibling temporary file in a trusted local directory. `Complete` publishes it with an atomic, no-overwrite rename on a local filesystem that supports exclusive rename. Crash durability, live readers, and network filesystems are outside the supported profile.
+`CreateNew` opens an owned sibling temporary file in a trusted local directory. `Complete` publishes it with an atomic, no-overwrite rename on a local filesystem that supports exclusive rename. If that operation is unavailable, `Complete` fails with `IoFailure`. Crash durability, live readers, and network filesystems are outside the supported profile.
 
 Calling `Complete` before all columns are written throws `MatExportException` with `IncompleteFile`. You can write the missing columns and retry. Rejected arguments and cancellation before a write also allow retry. An I/O or finalization failure, or cancellation after mutation and before publication, faults the writer. Dispose it and start a new export.
 
@@ -59,13 +61,13 @@ Disposing an incomplete or faulted writer closes it and attempts to remove only 
 
 ## Compatibility
 
-The package contains one `net8.0` library. The producer validation matrix targets .NET 10 and .NET 11 on Windows x64, Linux x64, and macOS arm64. MATLAB R2026b on Windows x64 is the reader qualification target. Export uses managed HDF5 and the host filesystem. MATLAB, a native HDF5 library, and Python are unnecessary on the producer.
+The package contains one `net8.0` library. The producer validation matrix targets .NET 10 and .NET 11 on Windows x64, Linux x64, and macOS arm64. Reader qualification with MATLAB R2026b on Windows x64 is pending. Export uses managed HDF5 and the host filesystem. MATLAB, a native HDF5 library, and Python are unnecessary on the producer.
 
 The format profile covers dense, known-size, two-dimensional `single` and `double` matrices. Cells, structs, complex or sparse values, strings, empty matrices, compression, arbitrary slices, existing-file editing, caller-owned streams, and a CLI are outside its scope.
 
 ## Telemetry
 
-After successful publication, MatExport asks [KeelMatrix.Telemetry](https://github.com/KeelMatrix/Telemetry/blob/5b580fcbdb25c900a2d9d1aaee621ef4e89904c1/PRIVACY.md) to record activation and heartbeat. The shared package manages best-effort outbound delivery and local queue and identity storage. MatExport supplies no variable names, dimensions, samples, paths, or errors. Set `KEELMATRIX_NO_TELEMETRY=1` before starting the process to opt out.
+After successful publication, MatExport requests best-effort usage telemetry. Delivery failures cannot affect the export. Set `KEELMATRIX_NO_TELEMETRY=1` before starting the process to opt out. See the [MatExport privacy policy](PRIVACY.md) for data, storage, and opt-out details.
 
 ## Contributing
 

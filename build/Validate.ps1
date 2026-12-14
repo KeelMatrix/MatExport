@@ -27,11 +27,23 @@ try {
         New-Item -ItemType Directory $probe | Out-Null
         git -C $probe init --quiet
         Copy-Item -LiteralPath $IgnoreFile -Destination (Join-Path $probe '.gitignore')
-        foreach ($path in @('.vs/workspace/cache', '.idea/.name', '.vscode/settings.json',
+        $ignored = @('.vs/workspace/cache', '.idea/.name', '.vscode/settings.json',
                 'src/lib/bin/Release/lib.dll', 'src/lib/obj/project.assets.json',
-                'tests/TestResults/results.xml', 'src/lib/project.csproj.user', 'app.suo', 'app.userprefs', 'app.log')) {
+                'tests/TestResults/results.xml', 'src/lib/project.csproj.user', 'app.suo', 'app.userprefs', 'app.log',
+                '.env', '.env.local', 'tests/.env.ci', 'keelmatrix.telemetry.json', 'tests/keelmatrix.telemetry.json',
+                'coverage/coverage.xml', 'tests/report.coverage', 'tests/report.coveragexml', 'coverage.cobertura.xml',
+                'MatExport.nupkg', 'MatExport.snupkg', 'custom/output/MatExport.nupkg', 'custom/output/MatExport.snupkg',
+                'local-feed/feed.index', 'package-feed/feed.index', 'custom/consumer-feed/feed.index',
+                'packages/feed.index', 'artifacts/validation/log.txt')
+        $visible = @('NuGet.config', 'keelmatrix.website.json', 'global.json',
+                'src/KeelMatrix.MatExport/packages.lock.json', 'tests/MatExport.Corpus/packages.lock.json',
+                'tests/KeelMatrix.MatExport.Tests/packages.lock.json')
+        $PSNativeCommandUseErrorActionPreference = $false
+        foreach ($path in $ignored + $visible) {
             git -C $probe -c core.excludesFile= check-ignore --quiet -- $path
-            if ($LASTEXITCODE -ne 0) { throw "Generated path is not ignored: $path" }
+            if ($LASTEXITCODE -notin @(0, 1)) { throw "git check-ignore failed for $path." }
+            if ($path -in $ignored -and $LASTEXITCODE -ne 0) { throw "Generated path is not ignored: $path" }
+            if ($path -in $visible -and $LASTEXITCODE -ne 1) { throw "Repository input is ignored: $path" }
         }
     }
 
@@ -39,9 +51,6 @@ try {
     $source = 'src/KeelMatrix.MatExport/KeelMatrix.MatExport.csproj'
     $iconPath = Join-Path $root 'icon.png'
     $missingIcon = !(Test-Path -LiteralPath $iconPath -PathType Leaf)
-    if ($missingIcon -and (!$AllowMissingIcon -or $ReleaseTag)) {
-        throw 'The repository-root icon.png is required for this pack.'
-    }
     if (!$missingIcon) {
         git ls-files --error-unmatch -- icon.png | Out-Null
         git diff --quiet HEAD -- icon.png
@@ -57,15 +66,11 @@ try {
     Get-Content .gitignore | Where-Object { $_ -ne '.vs/' } | Set-Content $negativeIgnore
     $rejected = $false
     try {
-        $PSNativeCommandUseErrorActionPreference = $false
         Check-Ignores $negativeIgnore
     }
     catch {
         if ($_.Exception.Message -ne 'Generated path is not ignored: .vs/workspace/cache') { throw }
         $rejected = $true
-    }
-    finally {
-        $PSNativeCommandUseErrorActionPreference = $true
     }
     if (!$rejected) { throw 'The ignore check accepted the negative control.' }
     Check-Ignores .gitignore
@@ -84,6 +89,9 @@ try {
     $contract = @('build/package_contract.py', $root, $evaluation)
     if ($ReleaseTag) { $contract += @('--tag', $ReleaseTag) }
     python @contract
+    if ($missingIcon -and (!$AllowMissingIcon -or $ReleaseTag)) {
+        throw 'The repository-root icon.png is required for this pack.'
+    }
     python -m unittest discover -s build -p test_package_contract.py
 
     Run-Dotnet clean -c Release --nologo -v quiet
@@ -151,6 +159,10 @@ try {
             if ($tfm -eq 'net10.0') {
                 Copy-Item -LiteralPath (Join-Path $consumer 'samples.mat') -Destination $corpus
             }
+            Copy-Item -LiteralPath (Join-Path $root 'tests/interop/VerifyPublication.cs') -Destination $program
+            # Copy-Item can preserve an older timestamp than the quick-start binary.
+            Run-Dotnet build $project -c Release --no-restore --no-incremental "-p:RestorePackagesPath=$cache"
+            Run-Dotnet run --project $project -c Release --no-build --no-restore
         }
         finally {
             Pop-Location
