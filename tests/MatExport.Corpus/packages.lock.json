@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "keelmatrix.matexport": {
+        "type": "Project",
+        "dependencies": {
+          "KeelMatrix.Telemetry": "[0.1.1, )",
+          "PureHDF": "[2.2.0, )"
+        }
+      },
+      "KeelMatrix.Telemetry": {
+        "type": "CentralTransitive",
+        "requested": "[0.1.1, )",
+        "resolved": "0.1.1",
+        "contentHash": "Wn9Z9Y8TGY58DaNsCXMQeznjK1TrO8A0PbfDthS61RlN8xV6y4/apDE2EQwwF/DFbvey/KjI1J2xVYOFdcDN2Q=="
+      },
+      "PureHDF": {
+        "type": "CentralTransitive",
+        "requested": "[2.2.0, )",
+        "resolved": "2.2.0",
+        "contentHash": "hevzHJfMNquPaUThPvr5tbBJruhQRgdyqh4V4QjochIGkqLnJGWpX/Va7/pvaUMRQMZOH+VIAv/9ENdo6TkpNQ=="
+      }
+    }
+  }
+}

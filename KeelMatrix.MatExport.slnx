@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/KeelMatrix.MatExport/KeelMatrix.MatExport.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KeelMatrix.MatExport.Tests/KeelMatrix.MatExport.Tests.csproj" />
+    <Project Path="tests/MatExport.Corpus/MatExport.Corpus.csproj" />
+  </Folder>
+</Solution>

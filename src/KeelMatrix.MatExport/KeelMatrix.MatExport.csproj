@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net8.0</TargetFramework>
+        <IsPackable>true</IsPackable>
+        <PackageId>KeelMatrix.MatExport</PackageId>
+        <Authors>KeelMatrix</Authors>
+        <Copyright>Copyright (c) 2026 KeelMatrix</Copyright>
+        <Description>Write known-size dense numeric matrices incrementally from .NET to MAT v7.3 files.</Description>
+        <PackageTags>keelmatrix-public-product;keelmatrix-primary;dotnet;matlab;mat-file;hdf5;numeric-data</PackageTags>
+        <PackageProjectUrl>https://github.com/KeelMatrix/MatExport</PackageProjectUrl>
+        <RepositoryUrl>https://github.com/KeelMatrix/MatExport</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+        <PublishRepositoryUrl>true</PublishRepositoryUrl>
+        <PackageLicenseExpression>MIT</PackageLicenseExpression>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+        <PackageIcon Condition="'$(WithoutPackageIcon)' != 'true'">icon.png</PackageIcon>
+        <IncludeSymbols>true</IncludeSymbols>
+        <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    </PropertyGroup>
+    <ItemGroup>
+        <PackageReference Include="PureHDF" />
+        <PackageReference Include="KeelMatrix.Telemetry" />
+        <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+        <None Include="../../icon.png" Pack="true" PackagePath="/" Condition="'$(WithoutPackageIcon)' != 'true'" />
+        <None Update="README.md" Pack="true" PackagePath="/" />
+        <None Include="../../LICENSE;../../PRIVACY.md;../../SECURITY.md;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
+        <InternalsVisibleTo Include="KeelMatrix.MatExport.Tests" />
+    </ItemGroup>
+</Project>

@@ -1,0 +1,37 @@
+#nullable enable
+KeelMatrix.MatExport.MatCleanupFailure
+KeelMatrix.MatExport.MatCleanupFailure.Exception.get -> System.Exception!
+KeelMatrix.MatExport.MatCleanupFailure.TemporaryFilePath.get -> string!
+KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportErrorCode.DestinationExists = 5 -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportErrorCode.IncompleteFile = 4 -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportErrorCode.InvalidBlock = 2 -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportErrorCode.InvalidDeclaration = 0 -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportErrorCode.InvalidName = 1 -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportErrorCode.InvalidState = 6 -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportErrorCode.IoFailure = 7 -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportErrorCode.LimitExceeded = 3 -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatExportException
+KeelMatrix.MatExport.MatExportException.CleanupFailure.get -> KeelMatrix.MatExport.MatCleanupFailure?
+KeelMatrix.MatExport.MatExportException.ErrorCode.get -> KeelMatrix.MatExport.MatExportErrorCode
+KeelMatrix.MatExport.MatFileWriter
+KeelMatrix.MatExport.MatFileWriter.AppendColumns(string! name, System.ReadOnlySpan<double> values, int columnCount, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+KeelMatrix.MatExport.MatFileWriter.AppendColumns(string! name, System.ReadOnlySpan<float> values, int columnCount, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+KeelMatrix.MatExport.MatFileWriter.CleanupFailure.get -> KeelMatrix.MatExport.MatCleanupFailure?
+KeelMatrix.MatExport.MatFileWriter.Complete(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+KeelMatrix.MatExport.MatFileWriter.Dispose() -> void
+KeelMatrix.MatExport.MatMatrixDefinition
+KeelMatrix.MatExport.MatMatrixDefinition.Columns.get -> int
+KeelMatrix.MatExport.MatMatrixDefinition.MatMatrixDefinition(string! name, int rows, int columns, KeelMatrix.MatExport.MatNumericType numericType) -> void
+KeelMatrix.MatExport.MatMatrixDefinition.Name.get -> string!
+KeelMatrix.MatExport.MatMatrixDefinition.NumericType.get -> KeelMatrix.MatExport.MatNumericType
+KeelMatrix.MatExport.MatMatrixDefinition.Rows.get -> int
+KeelMatrix.MatExport.MatNumericType
+KeelMatrix.MatExport.MatNumericType.Double = 0 -> KeelMatrix.MatExport.MatNumericType
+KeelMatrix.MatExport.MatNumericType.Single = 1 -> KeelMatrix.MatExport.MatNumericType
+KeelMatrix.MatExport.MatWriteOptions
+KeelMatrix.MatExport.MatWriteOptions.MatWriteOptions(int maxVariables = 64, int maxBlockBytes = 8388608, long maxPayloadBytes = 68719476736) -> void
+KeelMatrix.MatExport.MatWriteOptions.MaxBlockBytes.get -> int
+KeelMatrix.MatExport.MatWriteOptions.MaxPayloadBytes.get -> long
+KeelMatrix.MatExport.MatWriteOptions.MaxVariables.get -> int
+static KeelMatrix.MatExport.MatFileWriter.CreateNew(string! path, System.Collections.Generic.IReadOnlyList<KeelMatrix.MatExport.MatMatrixDefinition!>! matrices, KeelMatrix.MatExport.MatWriteOptions? options = null) -> KeelMatrix.MatExport.MatFileWriter!
