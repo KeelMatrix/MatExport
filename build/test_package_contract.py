@@ -1,4 +1,5 @@
 import copy
+import itertools
 import unittest
 
 from package_contract import ID, URL, validate_metadata, validate_release
@@ -75,6 +76,30 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(opening=opening), self.assertRaisesRegex(ValueError, "CHANGELOG.md:.*Added"):
                 validate_release("v0.1.0", self.project, changelog, self.install, self.install)
 
+    def test_non_markdown_line_separators_cannot_create_a_release_entry(self):
+        for separator in ("\x00", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            with self.subTest(separator=separator), self.assertRaisesRegex(ValueError, "CHANGELOG.md:.*line"):
+                changelog = self.changelog.replace("\n", separator)
+                validate_release("v0.1.0", self.project, changelog, self.install, self.install)
+            self.assert_rejects_readme(self.install.replace("\n", separator), "line endings")
+
+    def test_valid_markdown_line_boundaries_and_formatting(self):
+        entry = self.changelog.replace(self.heading, self.heading + " ##")
+        entry = entry.replace("Export matrices.", "**Export** [matrices](https://example.com)\n  in complete columns.")
+        entry += "\n<!-- Separate comment -->\n\n* Write files.\n+ Choose a size.\n"
+        readme = (self.install.replace("## Install", "## **Install** ##")
+                  .replace(self.command, "\t" + self.command.replace(" ", " \t") + "  ")
+                  .replace("\n```\n", "\n  ```` \n"))
+        readme += ("\n## Usage\n\n[![Docs](https://example.com/badge)](https://example.com)\n\n"
+                   "Run `dotnet new console`, or use the [guide][docs] for **setup**.\n\n"
+                   "```sh\ndotnet build\n```\n\n[docs]: https://example.com/not-yet-released\n")
+        for endings in (("\n",), ("\r\n",), ("\r",), ("\r\n", "\n", "\r")):
+            def with_endings(text):
+                return "".join(line + ending for line, ending in zip(text.split("\n"), itertools.cycle(endings)))
+
+            with self.subTest(endings=endings):
+                validate_release("v0.1.0", self.project, with_endings(entry), with_endings(readme), with_endings(readme))
+
     def test_rejects_stale_install_alongside_the_correct_one(self):
         for marker in ("```", "~~~~"):
             for language in ("", "sh", "bash", "zsh", "fish", "shell", "console", "shell-session",
@@ -119,6 +144,11 @@ class ReleaseTests(unittest.TestCase):
             self.entry + "\n- Export is now available.\n",
             self.entry + "\n> Pending.\n",
             self.entry + "\n> [!NOTE]\n> TBD\n",
+            self.entry.replace("Export matrices.", "![Export matrices.](x)"),
+            self.entry.replace("Export matrices.", "~~Export matrices.~~"),
+            self.entry.replace("Export matrices.", "`Export`"),
+            self.entry.replace("Export matrices.", "Release is **[planned](https://example.com)**."),
+            self.entry.replace("Export matrices.", "Export matrices.\n  - Nested bullet."),
             self.entry.replace("## [0.1.0]", "### [0.1.0]"),
             self.entry.replace("Export matrices.", "!!!"),
             self.entry.replace("Export matrices.", "<span hidden>Export matrices.</span>"),
@@ -130,11 +160,80 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "CHANGELOG.md:"):
                 validate_release("v0.1.0", self.project, self.unreleased + entry, self.install, self.install)
 
-    def assert_rejects_readme(self, readme):
+    def assert_rejects_readme(self, readme, diagnostic=""):
         for path, root, packed in (("README.md", readme, self.install),
                                    (f"src/{ID}/README.md", self.install, readme)):
-            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "^" + path.replace(".", r"\.") + ":"):
+            error = "^" + path.replace(".", r"\.") + ":.*" + diagnostic
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, error):
                 validate_release("v0.1.0", self.project, self.changelog, root, packed)
+
+    def test_competing_install_forms_in_each_readme(self):
+        commands = (
+            f"dotnet add MyProject.csproj package {ID} --version 0.0.9",
+            rf'dotnet add "C:\Path With Spaces\App.csproj" package {ID} -v 0.0.9 --no-restore',
+            rf"dotnet add './Path With Spaces/App.fsproj' package {ID} --version 0.0.9",
+            rf"dotnet add Path\ With\ Spaces/App.vbproj package {ID} --version 0.0.9",
+            f"dotnet package add {ID} --project App.csproj --source https://example.com/feed -v 0.0.9",
+            f"Install-Package {ID} -Version 0.0.9",
+            f"INSTALL-PACKAGE -Id '{ID}' -ProjectName App -Version:0.0.9",
+        )
+        for command in commands:
+            for presentation in ("Use `{}`.", "```text\n{}\n```", "> `{}`"):
+                with self.subTest(command=command, presentation=presentation):
+                    self.assert_rejects_readme(self.install + "\n## Usage\n\n" + presentation.format(command) + "\n",
+                                               "only the install command")
+        self.assert_rejects_readme(self.install + f"\n> Use **dotnet add**\n> App.csproj package {ID} -v 0.0.9.\n",
+                                   "only the install command")
+        self.assert_rejects_readme(self.install + f"\n## Usage\n\n```sh\ndotnet add App.csproj \\\n  package {ID} -v 0.0.9\n```\n",
+                                   "only the install command")
+
+    def test_copy_ready_primary_command_requires_ascii_tokens_and_exact_arguments(self):
+        for order in ("add package", "package add"):
+            command = self.command.replace("add package", order)
+            for replacement in (
+                *(command.replace(" ", separator, 1) for separator in ("\u00a0", "\u2007", "\u2009", "\u202f", "\u3000")),
+                command.replace("add", "аdd"),  # Cyrillic a
+                command.replace("--version", "–version"),
+                command.replace(ID, ID + "\u200b"),
+                command.replace(ID, "Example.Library"),
+                command.replace(" --version 0.1.0", ""),
+                command + " --no-restore",
+                "$ " + command,
+                command.replace(" --version", "\n--version"),
+            ):
+                with self.subTest(order=order, replacement=replacement):
+                    self.assert_rejects_readme(self.install.replace(self.command, replacement), "ASCII shell tokens")
+
+    def test_availability_in_rendered_markdown_in_each_readme(self):
+        for marker in (
+            "> [!IMPORTANT]\n> This project has not yet been [released](https://example.com).\n"
+            "> The NuGet package is not available [at this time](https://example.com).",
+            "> The package will be\n> **[available](https://example.com)** after the release.",
+            "> NuGet availability is [scheduled for December][date].\n\n[date]: https://example.com",
+            "[![**Coming Soon**](https://example.com/badge)](https://example.com)",
+            "![Status&#58; Unreleased](https://example.com/badge)",
+            "## Installation ([Coming Soon][date])\n\n[date]: https://example.com",
+            "## Usage\n\n```text\nPackage availability is pending.\n```",
+        ):
+            with self.subTest(marker=marker):
+                self.assert_rejects_readme(self.install + "\n" + marker + "\n", "marks the package as unreleased")
+
+    def test_ambiguous_readme_blocks_cannot_supply_or_hide_the_command(self):
+        for readme in (
+            self.install.replace("## Install", "## ~~Install~~"),
+            self.install.replace("## Install", "Install\n-------"),
+            self.install.replace("\n```\n", "\n"),
+            self.install.replace("\n```\n", "\n~~~\n"),
+            self.install.replace("\n```\n", "\n``` trailing text\n"),
+            self.install + "\n<!-- Unclosed comment\n",
+            "<!-- hidden --> ## Install\n" + self.install,
+            self.install + "\n    dotnet build\n",
+            self.install + "\n> ```sh\n> dotnet build\n> ```\n",
+            "> " + self.install.replace("\n", "\n> "),
+            self.install + "\n> ## Install\n",
+        ):
+            with self.subTest(readme=readme):
+                self.assert_rejects_readme(readme)
 
     def test_rejects_independently_invalid_root_and_packed_readmes(self):
         for readme in (

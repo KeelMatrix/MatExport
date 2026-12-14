@@ -1,9 +1,6 @@
 """Validate package metadata, release state, and the produced NuGet archives."""
 import argparse
-from dataclasses import dataclass
-import datetime
 import hashlib
-from html import unescape
 import json
 from pathlib import Path
 import re
@@ -11,29 +8,11 @@ import struct
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
+from release_documents import require, validate_release
+
 ID = "KeelMatrix.MatExport"
 URL = "https://github.com/KeelMatrix/MatExport"
-VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 NOTICES = {"LICENSE", "PRIVACY.md", "SECURITY.md", "THIRD-PARTY-NOTICES.md"}
-HEADING = re.compile(r"##[ \t]+(.+)")
-FENCE_OPEN = re.compile(r'( {0,3})(`{3,}|~{3,})(.*)')
-RAW_HTML = re.compile(r"<!--|-->|<![A-Za-z\[]|<\?|</?[A-Za-z][\w:-]*(?:[ \t/>]|$)")
-SHELL_FENCES = {"", "sh", "bash", "zsh", "fish", "shell", "console", "shell-session", "powershell", "pwsh", "cmd", "bat"}
-INSTALL_COMMAND = re.compile(r"\bdotnet\s+(?:add\s+package|package\s+add)\b", re.IGNORECASE)
-UNAVAILABLE = (r"\b(?:not (?:yet )?(?:been )?(?:released|published)|not yet available|"
-               r"not available (?:on nuget(?:\.org)?|at this time))\b")
-BULLET = re.compile(r"[-*+][ \t]+[^\W_]")
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-@dataclass(frozen=True)
-class CodeFence:
-    language: str
-    lines: tuple[str, ...]
 
 
 def package_tags(value):
@@ -57,117 +36,6 @@ def validate_metadata(manifest, projects):
     require(project["RepositoryUrl"] == project["PackageProjectUrl"] == URL, "Repository and project URLs disagree.")
     package_tags(project["PackageTags"])
     return project
-
-
-def sections(markdown, path):
-    """Read the top-level headings, text and code fences used by release documents."""
-    body = []
-    result = [(None, body)]
-    lines = iter(markdown.splitlines())
-    for line in lines:
-        if line.startswith("<!--"):
-            line = line[4:]
-            while "-->" not in line:
-                line = next(lines, None)
-                require(line is not None, f"{path}: Unclosed HTML comment.")
-            require(not line.split("-->", 1)[1].strip(), f"{path}: Put HTML comments on separate lines.")
-            body.append("")
-            continue
-
-        fence = FENCE_OPEN.fullmatch(line)
-        if fence:
-            indent, marker, info = fence.groups()
-            require(not indent and re.fullmatch(r"[\w+-]*", info.strip()),
-                    f"{path}: Use an unindented fence with a single language label.")
-            close = re.compile(rf"{marker[0]}{{{len(marker)},}}[ \t]*")
-            code = []
-            for code_line in lines:
-                if close.fullmatch(code_line):
-                    break
-                code.append(code_line)
-            else:
-                raise ValueError(f"{path}: Unclosed code fence.")
-            body.append(CodeFence(info.strip().lower(), tuple(code)))
-            continue
-
-        require(not RAW_HTML.search(line), f"{path}: Use Markdown text and standalone HTML comments.")
-        require(not re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", line),
-                f"{path}: Use # headings in release documents.")
-        heading = HEADING.fullmatch(line.strip(" \t"))
-        if heading:
-            title = re.sub(r"[ \t]+#+$", "", heading[1].rstrip()).strip()
-            require(line.startswith("##"), f"{path}: Use unindented section headings.")
-            body = []
-            result.append((title, body))
-        else:
-            body.append(line)
-    return result
-
-
-def prose(markdown):
-    # Release wording can span lines and use inline emphasis or quote markers.
-    text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", markdown)
-    text = re.sub(r"\\[ \t]*\n", "\n", text)
-    return " ".join(re.sub(r"[*_`]", "", unescape(text)).split())
-
-
-def validate_release_readme(readme, path, package_id, version):
-    document = sections(readme, path)
-    displayed_text = prose("\n".join(
-        line for title, body in document for line in (title or "", *body) if isinstance(line, str)
-    ))
-    require(not re.search(r"status[-: ]+unreleased|installation \(coming soon\)|" + UNAVAILABLE,
-                          displayed_text, re.IGNORECASE),
-            f"{path}: Release README still marks the package as unreleased.")
-
-    install = [body for title, body in document if title == "Install"]
-    require(len(install) == 1, f"{path}: Release README needs one Install section.")
-    fences = [block for block in install[0] if isinstance(block, CodeFence)]
-    require(len(fences) == 1 and fences[0].language in SHELL_FENCES,
-            f"{path}: Install needs one supported shell fence.")
-    commands = [" ".join(line.split()) for line in fences[0].lines if line.strip()]
-    expected = [f"dotnet {order} {package_id} --version {version}" for order in ("add package", "package add")]
-    require(len(commands) == 1 and commands[0] in expected,
-            f"{path}: Install command must name {package_id} and pin version {version}.")
-    require(not INSTALL_COMMAND.search(displayed_text), f"{path}: Put the install command in the Install fence.")
-    for _, body in document:
-        for block in body:
-            if isinstance(block, CodeFence) and block is not fences[0]:
-                require(block.language not in SHELL_FENCES and not INSTALL_COMMAND.search(" ".join(block.lines)),
-                        f"{path}: Put the install command in the Install fence.")
-
-
-def validate_release(tag, project, changelog, root_readme, packed_readme):
-    package_id, version = project["PackageId"], project["Version"]
-    require(re.fullmatch("v" + VERSION, tag) and tag == f"v{version}", "Release tag and package version disagree.")
-    require(project["PackageVersion"] == version, "PackageVersion and Version disagree.")
-    entries = sections(changelog, "CHANGELOG.md")[1:]
-    require(len(entries) == 2 and entries[0][0] == "[Unreleased]",
-            "CHANGELOG.md: Use one [Unreleased] section followed by one release entry.")
-    heading, blocks = entries[1]
-    dated = re.fullmatch(rf"\[{re.escape(version)}\] - ([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})", heading)
-    require(dated, "CHANGELOG.md: Release changelog needs a dated version heading.")
-    try:
-        datetime.date.fromisoformat(dated[1])
-    except ValueError:
-        raise ValueError("CHANGELOG.md: Release date must be a valid calendar date.") from None
-
-    body = "\n".join(line for line in blocks if isinstance(line, str))
-    notes = [line.rstrip() for line in body.splitlines() if line.strip()]
-    require(len(notes) >= 2 and notes[0] == "### Added" and BULLET.match(notes[1]),
-            "CHANGELOG.md: The first release needs one Added section with visible bullets.")
-    require(all(BULLET.match(line) or re.match(r" {2}[^\W_]", line) for line in notes[2:]),
-            "CHANGELOG.md: Use a flat Added list with plain text at the start of each note.")
-    unfinished = re.search(r"\b(?:TBD|TODO|unreleased|coming soon|not yet (?:been )?(?:published|released|available)|"
-                           r"(?:release|publication|version) (?:is )?(?:currently )?(?:planned|pending)|"
-                           r"(?:published|released) (?:later|soon)|now|no longer|previously|formerly|used to|"
-                           r"fixed|fixes|corrected|resolved|addressed|this removes|changed from)\b",
-                           prose(body), re.IGNORECASE)
-    placeholder = re.search(r"(?im)^[-*+][ \t]+(?:planned|pending)[ \t.!]*$", body)
-    require(not unfinished and not placeholder,
-            "CHANGELOG.md: Use finalized release notes that describe the initial package.")
-    validate_release_readme(root_readme, "README.md", package_id, version)
-    validate_release_readme(packed_readme, f"src/{package_id}/README.md", package_id, version)
 
 
 def metadata(archive, project, dependencies, commit, symbols):
@@ -244,12 +112,19 @@ def unique_fields(pairs):
     return result
 
 
+def read_markdown(root, path):
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{path.relative_to(root).as_posix()}: Expected UTF-8 Markdown.") from None
+
+
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("evaluation", type=Path)
     parser.add_argument("--archives", type=Path)
-    parser.add_argument("--tag")
+    parser.add_argument("--tag", help="Check the finalized release documents against the evaluated package and exact tag.")
     parser.add_argument("--commit")
     parser.add_argument("--program", type=Path)
     args = parser.parse_args()
@@ -257,11 +132,11 @@ def main():
     projects = json.loads(args.evaluation.read_text(encoding="utf-8-sig"))
     shipping = validate_metadata(manifest, projects)
     readme_path = args.root / "src" / shipping["PackageId"] / "README.md"
-    root_readme = (args.root / "README.md").read_text(encoding="utf-8")
-    packed_readme = readme_path.read_text(encoding="utf-8")
+    root_readme = read_markdown(args.root, args.root / "README.md")
+    packed_readme = read_markdown(args.root, readme_path)
     if args.tag:
-        validate_release(args.tag, shipping, (args.root / "CHANGELOG.md").read_text(encoding="utf-8"),
-                         root_readme, packed_readme)
+        changelog = read_markdown(args.root, args.root / "CHANGELOG.md")
+        validate_release(args.tag, shipping, changelog, root_readme, packed_readme)
     if args.archives:
         central = ET.parse(args.root / "Directory.Packages.props")
         versions = {package.get("Include"): package.get("Version") for package in central.iter("PackageVersion")}
