@@ -56,11 +56,13 @@ internal static partial class AtomicMove
 
     private static string WindowsPath(string path)
     {
-        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+        // Match the path prefix rules used by .NET's Windows filesystem calls.
+        if (path.Length < 260 && !path.EndsWith('.') && !path.EndsWith(' ')
+            || path.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || path.StartsWith(@"\\.\", StringComparison.Ordinal))
         {
             return path;
         }
-
         if (path.StartsWith(@"\\", StringComparison.Ordinal))
         {
             return @"\\?\UNC\" + path[2..];

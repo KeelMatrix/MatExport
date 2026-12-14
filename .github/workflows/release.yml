@@ -1,0 +1,80 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  KEELMATRIX_NO_TELEMETRY: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.1xx
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install independent readers
+        run: 'python -m pip install --require-hashes --only-binary=:all: -r build/requirements.txt'
+      - name: Validate release artifacts
+        shell: pwsh
+        id: pack
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'matexport-release'
+          ./build/Validate.ps1 -ReleaseTag $env:GITHUB_REF_NAME -OutputDirectory $output
+          $run = @(Get-ChildItem -LiteralPath $output -Directory)
+          if ($run.Count -ne 1) { throw 'Unexpected release validation output.' }
+          "directory=$(Join-Path $run[0].FullName 'packages')" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-packages
+          path: ${{ steps.pack.outputs.directory }}
+          if-no-files-found: error
+
+  publish:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.1xx'
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-packages
+          path: packages
+      - name: Authenticate to NuGet.org
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: dmitriyzen
+      - name: Publish the validated package and symbols
+        shell: pwsh
+        env:
+          NUGET_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $package = "packages/KeelMatrix.MatExport.$version.nupkg"
+          $symbols = "packages/KeelMatrix.MatExport.$version.snupkg"
+          if (!(Test-Path -LiteralPath $package -PathType Leaf) -or
+              !(Test-Path -LiteralPath $symbols -PathType Leaf) -or
+              @(Get-ChildItem -LiteralPath packages -Force).Count -ne 2) {
+              throw 'Unexpected release artifact set.'
+          }
+          dotnet nuget push $package --api-key $env:NUGET_KEY --source https://api.nuget.org/v3/index.json
+          exit $LASTEXITCODE

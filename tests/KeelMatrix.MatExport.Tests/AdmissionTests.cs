@@ -98,6 +98,26 @@ public sealed class AdmissionTests
     }
 
     [Fact]
+    public void HardBoundaryDeclarationsReachExclusiveOpen()
+    {
+        using var directory = new TestDirectory();
+        var marker = new IOException("Stop before file allocation.");
+        var operations = new MatFileOperations { OpenTemporary = _ => throw marker };
+        var definitions = Enumerable.Range(0, 64)
+            .Select(index => new MatMatrixDefinition($"A{index}", 1_048_576, 128, MatNumericType.Double))
+            .ToArray();
+
+        var failure = AssertCode(MatExportErrorCode.IoFailure,
+            () => MatFileWriter.CreateNew(directory.Destination, definitions, null, operations));
+        Assert.Same(marker, failure.InnerException);
+        definitions[63] = new("A63", 1_048_576, 129, MatNumericType.Double);
+        Reject(MatExportErrorCode.LimitExceeded, definitions);
+        definitions[63] = new("A63", 1_048_577, 1, MatNumericType.Double);
+        Reject(MatExportErrorCode.LimitExceeded, definitions);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(directory.Path));
+    }
+
+    [Fact]
     public void ExactLoweredLimitsSucceedAndRejectedBlocksDoNotAdvance()
     {
         using var directory = new TestDirectory();

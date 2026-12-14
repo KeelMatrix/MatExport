@@ -24,6 +24,7 @@ public sealed class LifecycleTests
     {
         using var directory = new TestDirectory();
         byte[] original = [1, 2, 3];
+        int eligible = 0;
         var operations = new MatFileOperations
         {
             Publish = (source, destination) =>
@@ -31,7 +32,7 @@ public sealed class LifecycleTests
                 File.WriteAllBytes(destination, original);
                 AtomicMove.Publish(source, destination);
             },
-            TrackPublication = () => throw new InvalidOperationException("A failed publication must not be eligible."),
+            TrackPublication = () => eligible++,
         };
         using var writer = Open(directory, operations);
         Write(writer);
@@ -40,6 +41,41 @@ public sealed class LifecycleTests
         writer.Dispose();
         Assert.Equal(original, File.ReadAllBytes(directory.Destination));
         Assert.Empty(directory.TemporaryFiles);
+        Assert.Equal(0, eligible);
+    }
+
+    [Fact]
+    public void DirectoryCreatedAtPublicationIsPreserved()
+    {
+        using var directory = new TestDirectory();
+        using var writer = Open(directory, new MatFileOperations
+        {
+            Publish = (source, destination) =>
+            {
+                Directory.CreateDirectory(destination);
+                AtomicMove.Publish(source, destination);
+            },
+        });
+        Write(writer);
+        AssertCode(MatExportErrorCode.DestinationExists, () => writer.Complete());
+        writer.Dispose();
+        Assert.True(Directory.Exists(directory.Destination));
+        Assert.Empty(directory.TemporaryFiles);
+    }
+
+    [Fact]
+    public void DeepUnicodePathPublishesToTheDeclaredLocation()
+    {
+        using var directory = new TestDirectory();
+        var name = new string('á', 110);
+        var parent = Directory.CreateDirectory(Path.Combine(directory.Path, name, name)).FullName;
+        var destination = Path.Combine(parent, "samples-數據.mat");
+        using var writer = MatFileWriter.CreateNew(destination, Definitions);
+        Write(writer);
+        writer.Complete();
+
+        Assert.True(File.Exists(destination));
+        Assert.Single(Directory.EnumerateFileSystemEntries(parent));
     }
 
     [Fact]
