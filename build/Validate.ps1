@@ -78,7 +78,7 @@ try {
     $projects = @(([xml](Get-Content -Raw KeelMatrix.MatExport.slnx)).SelectNodes('//Project') |
         ForEach-Object { $_.GetAttribute('Path') })
     $evaluated = foreach ($project in $projects) {
-        $query = '-getProperty:IsPackable,PackageId,PackageVersion,TargetFramework,PackageTags,PackageProjectUrl,RepositoryUrl,PackageIcon,Description'
+        $query = '-getProperty:IsPackable,PackageId,Version,PackageVersion,TargetFramework,PackageTags,PackageProjectUrl,RepositoryUrl,PackageIcon,Description'
         $result = Run-Dotnet msbuild $project -nologo '-p:Configuration=Release' "-p:WithoutPackageIcon=$missingIcon" $query |
             Out-String | ConvertFrom-Json
         $result.Properties
