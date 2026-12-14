@@ -131,7 +131,14 @@ try {
         Copy-Item -LiteralPath (Join-Path $root 'global.json') -Destination $consumer
         Push-Location $consumer
         try {
-            Run-Dotnet new console --framework $tfm --name QuickStart --output $consumer --no-restore
+            @"
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>$tfm</TargetFramework>
+    </PropertyGroup>
+</Project>
+"@ | Set-Content -LiteralPath $project
             python (Join-Path $root 'build/package_contract.py') $root $evaluation --program $program
             Run-Dotnet add $project package $id --version $version --no-restore
             Run-Dotnet restore $project --configfile $config --packages $cache --no-http-cache
