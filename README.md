@@ -63,9 +63,13 @@ Disposing an incomplete or faulted writer closes it and attempts to remove only 
 
 ## Compatibility
 
-The package contains one `net8.0` library. The producer validation matrix targets .NET 10 and .NET 11 on Windows x64, Linux x64, and macOS arm64. Reader qualification with MATLAB R2026b on Windows x64 is pending. Export uses managed HDF5 and the host filesystem. MATLAB, a native HDF5 library, and Python are unnecessary on the producer.
+The package contains one `net8.0` library. Producer validation used .NET 10.0.16 and .NET 11.0.1 on Windows x64, Linux x64, and Apple silicon (macOS arm64). Windows and Linux ran the full producer corpus. The macOS smoke test used the small corpus and exercised publication from installed packages on both runtimes.
 
-The format profile covers dense, known-size, two-dimensional `single` and `double` matrices. Cells, structs, complex or sparse values, strings, empty matrices, compression, arbitrary slices, existing-file editing, caller-owned streams, and a CLI are outside its scope.
+The MAT v7.3 profile covers known-size, dense, two-dimensional `single` and `double` matrices. MATLAB R2026b Update 3 on Windows x64 passed reader qualification for this profile. The tests used `whos -file` and `load` to check metadata and values, and `matfile` to check selected columns from a double matrix in a file larger than 2 GiB.
+
+The .NET producer uses managed HDF5. Install MATLAB separately on the reader. Publication requires a trusted local directory on a filesystem that supports atomic, no-overwrite rename. See [Completion and errors](#completion-and-errors).
+
+Cells, structs, complex or sparse values, strings, empty matrices, compression, arbitrary slices, existing-file editing, caller-owned streams, and a CLI are outside its scope.
 
 ## Telemetry
 

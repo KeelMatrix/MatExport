@@ -28,9 +28,9 @@ Each block contains consecutive complete columns in column-major order. Use `flo
 
 ## Usage and compatibility
 
-Declare the dimensions and numeric type of each dense, two-dimensional matrix before opening the writer. Choose a new file in a trusted local directory on a filesystem with exclusive rename support. `Complete` publishes only after every column has been written and preserves an existing destination. Dispose an incomplete or failed writer to attempt cleanup of its temporary file.
+Declare the dimensions and type of each dense, two-dimensional `single` or `double` matrix before opening the writer. Choose a new file in a trusted local directory on a filesystem with exclusive rename support. `Complete` publishes only after every column has been written and preserves an existing destination. Dispose an incomplete or failed writer to attempt cleanup of its temporary file.
 
-The library targets `net8.0`. Producer validation targets .NET 10 and 11 on Windows x64, Linux x64, and macOS arm64. Independent Python readers check the output format. Reader qualification with MATLAB R2026b on Windows x64 is pending. See the [MatExport user guide](https://github.com/KeelMatrix/MatExport#readme) for limits, the MATLAB load example, and error recovery.
+The library targets `net8.0`. Producer validation used .NET 10 and .NET 11 on Windows x64, Linux x64, and Apple silicon. MATLAB R2026b Update 3 on Windows x64 passed reader qualification for this MAT v7.3 profile. Install MATLAB separately on the reader. See the [MatExport compatibility guide](https://github.com/KeelMatrix/MatExport/blob/main/README.md#compatibility) for the test scope and limits.
 
 ## Telemetry
 
