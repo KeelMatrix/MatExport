@@ -1,0 +1,136 @@
+name: MATLAB R2026b Windows compatibility
+on:
+  push:
+    branches: [matlab-r2026b-windows-qualification]
+
+permissions:
+  contents: read
+
+env:
+  KEELMATRIX_NO_TELEMETRY: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SOURCE_SHA: 902ad786a3ade6bbeef07098e6c95ae9943543d5
+  PRODUCER_SDK: '11.0.101'
+
+jobs:
+  qualify:
+    name: Verify the synthetic MAT corpus on Windows x64
+    if: github.event.created && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the source and runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          if (!$IsWindows -or $architecture -ne 'X64' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+              throw 'Expected a GitHub-hosted Windows x64 runner.'
+          }
+          $head = git rev-parse HEAD
+          $status = @(git status --porcelain=v1)
+          if ($head -ne $env:SOURCE_SHA -or $status.Count -ne 0) {
+              throw "Expected a clean checkout of $env:SOURCE_SHA."
+          }
+          Write-Host "Workflow: $env:GITHUB_REF at $env:GITHUB_SHA, attempt $env:GITHUB_RUN_ATTEMPT"
+          Write-Host "Source: $head, clean (git status --porcelain=v1 empty)"
+          Write-Host "Host: $([Runtime.InteropServices.RuntimeInformation]::OSDescription), $architecture"
+          $tempDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          Write-Host "Runner temp drive $($tempDrive.Name) has $($tempDrive.AvailableFreeSpace) free bytes."
+          if ($tempDrive.AvailableFreeSpace -lt 9GB) {
+              throw 'The runner temp drive has less than 9 GiB for installation and corpus generation.'
+          }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            10.0.405
+            ${{ env.PRODUCER_SDK }}
+      - uses: matlab-actions/setup-matlab@31e8a613854930ab264642ff7484d4461689f95c # v3.2.1
+        with:
+          release: R2026b
+          cache: false
+      - name: Generate and verify all three MAT inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+
+          $sdk = dotnet --version
+          if ($sdk -ne $env:PRODUCER_SDK) { throw "Unexpected .NET SDK: $sdk" }
+          Write-Host ".NET SDK: $sdk"
+          dotnet --list-runtimes | Select-String '^Microsoft\.NETCore\.App (10|11)\.'
+          $tempDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          if ($tempDrive.AvailableFreeSpace -lt 3GB) { throw 'Corpus generation requires 3 GiB free.' }
+
+          $source = (Get-Location).Path
+          $config = Join-Path $source 'NuGet.config'
+          $producer = 'tests/MatExport.Corpus/MatExport.Corpus.csproj'
+          $corpus = Join-Path $env:RUNNER_TEMP 'matexport-matlab-corpus'
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'matexport-matlab-packages'
+          dotnet restore $producer --locked-mode --no-http-cache --configfile $config
+          dotnet run --project $producer -c Release --no-restore -- $corpus full
+
+          $readme = Get-Content -Raw 'src/KeelMatrix.MatExport/README.md'
+          $quickStart = [regex]::Match($readme, '(?ms)^## Quick Start\r?\n\s*```csharp\r?\n(.*?)\r?\n^```[ \t]*\r?$')
+          if (!$quickStart.Success) { throw 'The package README quick start was not found.' }
+          $writer = Join-Path $source 'src/KeelMatrix.MatExport/KeelMatrix.MatExport.csproj'
+          $writer = [Security.SecurityElement]::Escape($writer)
+          $project = Join-Path $corpus 'QuickStart.csproj'
+          Copy-Item -LiteralPath 'global.json' -Destination $corpus
+          Set-Content -LiteralPath (Join-Path $corpus 'Program.cs') -Value $quickStart.Groups[1].Value
+          @"
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0</TargetFramework>
+            </PropertyGroup>
+            <ItemGroup>
+              <ProjectReference Include="$writer" />
+            </ItemGroup>
+          </Project>
+          "@ | Set-Content -LiteralPath $project
+          Push-Location $corpus
+          try {
+              dotnet restore $project --no-http-cache --configfile $config
+              dotnet run --project $project -c Release --no-restore
+          }
+          finally {
+              Pop-Location
+          }
+
+          $expected = [ordered]@{
+              'types.mat' = '912227aea4348dfbd41a4cf1efbf458f32fb7508949b70aa97c152735cbd7225'
+              'over2gib.mat' = '714a4d34d96b9a293689106ff0edc8b36df692546b0a7424bc81f163bf5bfb6b'
+              'samples.mat' = '6f5fd19d23865e9bc48f1f256b1a59857e017283ee99d1b5d3b6d7abbcf34578'
+          }
+          foreach ($file in $expected.Keys) {
+              $path = Join-Path $corpus $file
+              $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+              $bytes = (Get-Item -LiteralPath $path).Length
+              Write-Host "$file SHA-256 $actual ($bytes bytes)"
+              if ($actual -cne $expected[$file]) { throw "SHA-256 mismatch for $file. Expected $($expected[$file])." }
+          }
+          $head = git rev-parse HEAD
+          $status = @(git status --porcelain=v1)
+          if ($head -ne $env:SOURCE_SHA -or $status.Count -ne 0) { throw 'The source checkout changed.' }
+          Write-Host "Source: $head, clean after generation. All three SHA-256 values match."
+          Write-Host "Corpus generation and verification: $($timer.Elapsed.TotalSeconds.ToString('F3')) s"
+          "MATEXPORT_CORPUS=$corpus" >> $env:GITHUB_ENV
+      - name: Run the existing MATLAB compatibility harness
+        uses: matlab-actions/run-command@3a38b0a384acc7d5809d8ba153596caa17e91ae8 # v3.4.0
+        with:
+          generate-summary: false
+          command: >-
+            startTime = tic;
+            fprintf('MATLAB release: %s, architecture: %s\n', version('-release'), computer('arch'));
+            addpath(fullfile(getenv('GITHUB_WORKSPACE'), 'tests', 'interop'));
+            verifyMatlab(getenv('MATEXPORT_CORPUS'));
+            fprintf('verifyMatlab assertions passed in %.3f s.\n', toc(startTime));
+      - name: Record successful MATLAB exit
+        run: Write-Host 'MATLAB batch exit code 0. All compatibility assertions completed.'
